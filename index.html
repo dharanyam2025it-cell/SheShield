@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>SheShield</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta charset="UTF-8">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+
+  <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-app.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-database.js"></script>
+
+  <style>
+    body { margin:0; font-family:'Segoe UI'; background:#0f172a; color:white; }
+    header { padding:15px; text-align:center; background:linear-gradient(90deg,#ff416c,#ff4b2b); }
+    #map { height:60vh; }
+    #status { text-align:center; margin:10px; font-size:18px; }
+
+    .safe{color:#22c55e;} .medium{color:#facc15;} .danger{color:#ef4444;}
+
+    .controls {
+      position:fixed; bottom:0; width:100%;
+      display:flex; justify-content:space-around;
+      background:rgba(255,255,255,0.1);
+      backdrop-filter:blur(10px);
+      padding:10px;
+    }
+
+    .controls button {
+      border:none; padding:10px; border-radius:10px;
+      background:rgba(255,255,255,0.2); color:white;
+    }
+
+    .sos-btn {
+      position:fixed; bottom:80px; right:20px;
+      width:70px; height:70px; border-radius:50%;
+      background:red; color:white; font-size:20px;
+      border:none; animation:pulse 1.5s infinite;
+    }
+
+    @keyframes pulse {
+      0%{box-shadow:0 0 10px red;}
+      50%{box-shadow:0 0 25px red;}
+      100%{box-shadow:0 0 10px red;}
+    }
+  </style>
+</head>
+
+<body>
+
+<header>🚨 SheShield - Smart Safety</header>
+
+<div id="map"></div>
+<div id="status">Checking safety...</div>
+
+<button class="sos-btn" onclick="triggerSOS()">SOS</button>
+
+<div class="controls">
+  <button onclick="callPolice()">🚔 Police</button>
+  <button onclick="reportDanger()">⚠️ Report</button>
+  <button onclick="sendSMS()">📩 SMS</button>
+  <button onclick="toggleAdmin()">🔐 Admin</button>
+</div>
+
+<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+
+<script>
+
+// 🔐 ADMIN TOGGLE SYSTEM
+const ADMIN_PASSWORD = "1234";
+let isAdmin = false;
+
+function toggleAdmin(){
+  if(isAdmin){
+    isAdmin = false;
+    alert("🚪 Logged out from admin");
+  } else {
+    let pass = prompt("Enter admin password:");
+    if(pass === ADMIN_PASSWORD){
+      isAdmin = true;
+      alert("✅ Admin mode enabled");
+    } else {
+      alert("❌ Wrong password");
+    }
+  }
+}
+
+// 🔥 FIREBASE CONFIG
+var firebaseConfig = {
+  apiKey: "AIzaSyBZ7OD2CM-4H7FbX4DGbd1a2nztufRdzGQ",
+  authDomain: "sheshield-f672b.firebaseapp.com",
+  databaseURL: "https://sheshield-f672b-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "sheshield-f672b",
+  storageBucket: "sheshield-f672b.firebasestorage.app",
+  messagingSenderId: "717870687500",
+  appId: "1:717870687500:web:c5a187b58eae417667d529",
+  measurementId: "G-KNBDZFK11X"
+};
+
+firebase.initializeApp(firebaseConfig);
+var db = firebase.database();
+
+// MAP
+var map = L.map('map').setView([11.0168, 76.9558], 13);
+
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{
+  maxZoom:19
+}).addTo(map);
+
+let userLat, userLon;
+
+// POLICE DATA
+let policeStations = [
+  { name:"Police Station A", lat:11.0168, lon:76.9558, phone:"100" },
+  { name:"Police Station B", lat:11.025, lon:76.97, phone:"112" }
+];
+
+// LOCATION
+navigator.geolocation.getCurrentPosition(function(pos){
+  userLat = pos.coords.latitude;
+  userLon = pos.coords.longitude;
+
+  map.setView([userLat,userLon],15);
+
+  L.marker([userLat,userLon]).addTo(map)
+    .bindPopup("You are here").openPopup();
+
+  showNearestPolice();
+  applyAIRisk();
+});
+
+// DISTANCE
+function getDistance(lat1,lon1,lat2,lon2){
+  let R=6371;
+  let dLat=(lat2-lat1)*Math.PI/180;
+  let dLon=(lon2-lon1)*Math.PI/180;
+
+  let a=Math.sin(dLat/2)*Math.sin(dLat/2)+
+  Math.cos(lat1*Math.PI/180)*Math.cos(lat2*Math.PI/180)*
+  Math.sin(dLon/2)*Math.sin(dLon/2);
+
+  return R*(2*Math.atan2(Math.sqrt(a),Math.sqrt(1-a)));
+}
+
+// NEAREST POLICE
+let nearestPolice=null;
+
+function showNearestPolice(){
+  let min=999;
+
+  policeStations.forEach(st=>{
+    let d=getDistance(userLat,userLon,st.lat,st.lon);
+    if(d<min){min=d; nearestPolice=st;}
+  });
+
+  L.marker([nearestPolice.lat,nearestPolice.lon]).addTo(map)
+    .bindPopup("🚔 "+nearestPolice.name);
+}
+
+// AI RISK
+function applyAIRisk(){
+
+  let hour = new Date().getHours();
+  let risk = 0;
+
+  if(hour >= 19 || hour <= 5) risk += 5;
+  if(Math.random()*10 < 3) risk += 5;
+
+  db.ref("dangerZones").once("value", snap => {
+
+    risk += snap.numChildren();
+
+    let text="Safe Area", cls="safe", color="green";
+
+    if(risk > 12){
+      text="⚠️ High Risk Area";
+      cls="danger";
+      color="red";
+    }
+    else if(risk > 7){
+      text="⚠️ Medium Risk Area";
+      cls="medium";
+      color="orange";
+    }
+
+    let el=document.getElementById("status");
+    el.innerText=text;
+    el.className=cls;
+
+    // REMOVE OLD AI CIRCLE
+    map.eachLayer(layer=>{
+      if(layer instanceof L.Circle && layer.options.fillOpacity==0.4){
+        map.removeLayer(layer);
+      }
+    });
+
+    L.circle([userLat,userLon],{
+      color:color,
+      fillColor:color,
+      fillOpacity:0.4,
+      radius:600
+    }).addTo(map);
+
+  });
+}
+
+// REPORT
+function reportDanger(){
+  db.ref("dangerZones").push({
+    lat:userLat, lon:userLon, time:new Date().toISOString()
+  });
+  alert("Reported!");
+}
+
+// LOAD + ADMIN DELETE
+db.ref("dangerZones").on("value",snap=>{
+
+  snap.forEach(data=>{
+    let key=data.key;
+    let v=data.val();
+
+    let circle=L.circle([v.lat,v.lon],{
+      color:"red", fillColor:"red", fillOpacity:0.3, radius:300
+    }).addTo(map);
+
+    circle.on("click",()=>{
+      if(!isAdmin){
+        alert("🔒 Admin only");
+        return;
+      }
+
+      if(confirm("Delete this zone?")){
+        db.ref("dangerZones/"+key).remove();
+      }
+    });
+
+  });
+
+});
+
+// CALL POLICE
+function callPolice(){
+  if(nearestPolice)
+    window.location.href="tel:"+nearestPolice.phone;
+}
+
+// SMS
+function sendSMS(){
+  if(nearestPolice)
+    window.location.href="sms:"+nearestPolice.phone+
+    "?body=HELP! Location:"+userLat+","+userLon;
+}
+
+// SOS
+function triggerSOS(){
+  alert("🚨 SOS!");
+  callPolice();
+  sendSMS();
+}
+
+// DOUBLE TAP
+let lastTap=0;
+document.addEventListener("click",()=>{
+  let now=new Date().getTime();
+  if(now-lastTap<300) triggerSOS();
+  lastTap=now;
+});
+
+// SHAKE
+window.addEventListener("devicemotion",e=>{
+  let a=e.accelerationIncludingGravity;
+  let t=Math.abs(a.x)+Math.abs(a.y)+Math.abs(a.z);
+  if(t>30) triggerSOS();
+});
+
+</script>
+
+</body>
+</html>
